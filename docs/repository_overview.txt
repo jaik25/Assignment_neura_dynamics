@@ -1,0 +1,155 @@
+Repository overview — purpose, files, and how the code works
+=============================================================
+
+This file documents the project layout, purpose of each file, the key functions and dataflows, and how to run and test the repository. It is a single-file reference intended to make the codebase reviewable and runnable by an engineer.
+
+Top-level files
+---------------
+- `requirements.txt`: Python dependencies needed to run the project and tests.
+- `README.md`: Quick start, high-level architecture, and optional Qdrant/docker instructions.
+- `.env.example`: Environment variable names used by the app.
+
+Directories
+-----------
+- `src/`: Python package with the application code.
+- `tests/`: Unit tests (pytest) covering API handling, LLM processing, and retrieval logic.
+- `docs/`: Demo assets and the Loom narration script.
+- `tools/`: Small helper scripts (e.g., screenshot generator).
+- `artifacts/`: Runtime/log artifacts and generated screenshots (created at runtime).
+
+High-level architecture
+-----------------------
+This project demonstrates a small agentic pipeline that:
+- Routes user queries to either a weather fetcher (OpenWeather) or a RAG (PDF retrieval) flow via a simple decision node.
+- Uses an LLM (OpenAI via LangChain) to summarize results.
+- Produces embeddings and stores them in a vector store. By default `qdrant-client` is supported; there is an in-memory numpy fallback (`LocalVectorStore`) when Qdrant is unavailable.
+- Logs LLM runs locally in a LangSmith-style JSONL file and can optionally send traces to LangSmith if `LANGSMITH_API_KEY` is present.
+- Provides a Streamlit UI to upload PDF, run queries, and set a runtime OpenWeather API key (session-only).
+
+Environment variables (from `.env.example`)
+------------------------------------------
+- `OPENAI_API_KEY` — OpenAI key used by LangChain/OpenAI LLMs (optional for demo/fallbacks).
+- `OPENWEATHER_API_KEY` — OpenWeather API key (optional; runtime key can be supplied in UI).
+- `QDRANT_URL` — URL to Qdrant server if used (default `http://localhost:6333`).
+- `QDRANT_API_KEY` — Qdrant API key (optional).
+- `LANGSMITH_API_KEY` — LangSmith API key to enable sending traces (optional).
+- `QDRANT_COLLECTION` — Name of Qdrant collection; default `langgraph_docs`.
+- `EMBEDDING_MODEL` / `LLM_MODEL` — Model identifiers used by the embedder/LLM.
+
+File-by-file explanation (src/)
+--------------------------------
+- `src/__init__.py`
+  - Package marker; minimal content.
+
+- `src/config.py`
+  - Loads environment variables via `python-dotenv` and exposes constants used across modules.
+
+- `src/llm.py`
+  - Wraps LLM and embeddings creation and provides `summarize_text(text)`.
+  - Resilient imports: if the `langchain` internals are not present, a lightweight fallback `LLMChain` and `PromptTemplate` are defined for tests and offline runs.
+  - `get_llm()` returns an OpenAI LLM instance if available, otherwise a dummy object.
+  - `get_embedder()` returns an OpenAI embeddings client or a `DummyEmbedder` that returns zero vectors for tests/offline.
+  - `summarize_text(text)` runs the LLM chain and writes a run to LangSmith via `src/langsmith.py` (best-effort; failures are caught).
+
+- `src/langsmith.py`
+  - A small instrumentation wrapper that writes runs to `artifacts/langsmith_local_logs.jsonl` and will attempt to use `langsmith.Client` if `LANGSMITH_API_KEY` is present.
+  - `LangSmithEvaluator.log_run(prompt, response, metadata)` writes a JSON object with timestamp/prompt/response.
+
+- `src/vectorstore.py`
+  - Provides a `QdrantWrapper` (thin wrapper around `qdrant-client`) and `LocalVectorStore` (numpy-based fallback).
+  - `get_vector_store()` returns a Qdrant-backed store if the client is installed and reachable; otherwise returns `LocalVectorStore`.
+  - `LocalVectorStore` stores vectors and metadata in memory and implements `ensure_collection`, `upsert_documents`, and `search` (returns lightweight objects containing `payload` and `score`).
+
+- `src/nodes/weather_node.py`
+  - `fetch_weather_for_city(city, api_key=None)` calls OpenWeather and returns a structured dict with `city`, `weather`, `temp_c`, and `raw` data on success.
+  - Handles HTTP errors (returns `{"error":..., "status_code":...}` on failure) to avoid crashing the app.
+  - Uses `api_key` parameter (runtime key) or `OPENWEATHER_API_KEY` from `config`.
+
+- `src/utils/pdf_loader.py`
+  - `load_pdf_text(path)` reads a PDF with `PyPDF2` and concatenates page text.
+  - `chunk_text(text, chunk_size=1000, chunk_overlap=200)` is a local chunker (character-based) to avoid dependence on LangChain internals during tests.
+
+- `src/nodes/pdf_node.py`
+  - `ingest_pdf(path, qdrant)` reads a PDF, chunks it, computes per-chunk embeddings via `get_embedder()`, and upserts them into the vector store.
+  - Defensive: per-chunk embedding errors are logged and skipped; returns number of successfully ingested chunks.
+  - `query_pdf(query, qdrant, top_k=4)` computes an embedding for the query, searches the vector store, collects top passages, and calls `summarize_text` with joined snippets for a RAG-style summary.
+
+- `src/langgraph_pipeline.py`
+  - `LangGraphPipeline` is a small orchestrator implementing a `decision_node(query)` with simple heuristics (detects weather queries by keywords, otherwise routes to PDF retrieval).
+  - `run(query, weather_api_key=None)` returns a dict with `mode` ("weather" or "pdf"), and either `raw` + `summary` for weather, or `answer` for PDF queries.
+  - When weather returns an error, it is propagated to the UI instead of calling the LLM.
+
+- `src/streamlit_app.py`
+  - The Streamlit UI entrypoint.
+  - Uses `get_vector_store()` to choose Qdrant or the in-memory fallback.
+  - Sidebar: runtime OpenWeather API key (password field, session-only), clear button, and a short expander explaining how to obtain an API key; PDF upload for ingestion.
+  - Main area: chat input. On send, calls `pipeline.run(...)` and displays results or errors. Uploaded PDFs are temporarily saved with `tempfile` and removed after ingestion.
+
+Helpers and tools
+-----------------
+- `tools/generate_langsmith_screenshots.py`
+  - Reads `artifacts/langsmith_local_logs.jsonl` and renders small PNG snapshots of runs into `artifacts/screenshots/` (basic text rendering via PIL). Useful for including images in the Loom video or README.
+
+Tests
+-----
+- `tests/test_weather.py` — monkeypatches `requests.get` to assert `fetch_weather_for_city` parses the response correctly.
+- `tests/test_pdf_retrieval.py` — uses a dummy vector-store and monkeypatches `summarize_text` to assert `LangGraphPipeline.run` returns the expected `pdf` mode path.
+- `tests/test_llm_processing.py` — monkeypatches `LLMChain.run` to ensure `summarize_text` behaves as expected.
+- `tests/test_langsmith.py` — tests that `LangSmithEvaluator` creates a local JSONL entry.
+
+How the main flows work (step-by-step)
+--------------------------------------
+1) PDF ingestion:
+   - Upload via Streamlit sidebar.
+   - `ingest_pdf` uses `load_pdf_text` and `chunk_text` to get chunks.
+   - `get_embedder().embed_documents` produces embeddings (or fallback zero vectors).
+   - `vector_store.ensure_collection` and `upsert_documents` store the vectors and metadata.
+
+2) RAG query (PDF question):
+   - `LangGraphPipeline.decision_node` detects `pdf` mode.
+   - `query_pdf` embeds the query, searches vector store for top-k passages, joins them, and calls `summarize_text` for a final answer.
+
+3) Weather query:
+   - `LangGraphPipeline` detects `weather` mode and extracts a probable city.
+   - `fetch_weather_for_city(city, api_key)` calls OpenWeather; errors are returned as structured messages.
+   - On success, the pipeline summarizes the weather via `summarize_text`.
+
+LangSmith instrumentation
+-------------------------
+- All LLM summarization runs call `LangSmithEvaluator.log_run(prompt, response, metadata)` which writes a JSONL record in `artifacts/langsmith_local_logs.jsonl`.
+- If `LANGSMITH_API_KEY` is set and the `langsmith` client is available, `LangSmithEvaluator` will attempt to call the remote client (best-effort; failures are ignored so instrumentation won't break the app).
+
+Running the project
+-------------------
+1) Create and activate a virtualenv and install dependencies:
+```bash
+python -m pip install -r requirements.txt
+```
+2) Copy `.env.example` to `.env` and add keys if available.
+3) Run tests:
+```bash
+python -m pytest -q
+```
+4) Run Streamlit UI locally (default port 8501):
+```bash
+python -m streamlit run src/streamlit_app.py
+```
+Then open http://localhost:8501.
+
+Notes, caveats, and troubleshooting
+----------------------------------
+- The code includes fallbacks so unit tests and a demo run without network services or API keys. For realistic behavior supply `OPENAI_API_KEY` and `OPENWEATHER_API_KEY` and/or run Qdrant.
+- A local `vectorstore` fallback is implemented to avoid requiring Qdrant. For production, use an actual Qdrant server and set `QDRANT_URL`.
+- The `src/qdrant_client.py` file in the `src/` folder intentionally raises an ImportError and points to `src.vectorstore.py` to avoid circular-import issues with the external `qdrant_client` package. Import from `src.vectorstore` within the repo.
+- LangSmith logs are saved to `artifacts/langsmith_local_logs.jsonl` — these can be used to generate screenshots or uploaded to LangSmith manually if desired.
+
+Recommended next steps / extension ideas
+---------------------------------------
+- Add proper authentication/protection for the Streamlit app if exposing externally.
+- Replace the dummy embedder/LLM fallbacks with production-grade models and adjust prompts for robustness.
+- Add caching for embeddings and retrievals (to avoid recomputing embeddings repeatedly).
+- Improve PDF chunking with sentence-aware or LangChain splitters when LangChain is available.
+
+If you want, I can also generate a machine-readable tree with file sizes and line counts, or produce an annotated zip with the README, tests results, and the generated screenshots included.
+
+End of overview

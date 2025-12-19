@@ -1,0 +1,44 @@
+Intro (0:00-0:10)
+Hi — this demo walks through a compact LangGraph + LangChain pipeline that shows real-time weather lookup, RAG over a PDF, vector storage, and LangSmith evaluation traces.
+
+Repo tour (0:10-0:30)
+Open the repository and point to the key files:
+- `src/langgraph_pipeline.py` — the orchestrator and decision node.
+- `src/nodes/weather_node.py` — fetches weather from OpenWeatherMap.
+- `src/nodes/pdf_node.py` — ingests PDFs, creates embeddings, and runs RAG.
+- `src/qdrant_client.py` — vector store abstraction with a local fallback.
+- `src/langsmith.py` — instrumentation that writes local LangSmith-style logs.
+- `src/streamlit_app.py` — the demo UI.
+
+Run instructions (0:30-0:40)
+Explain how to run the demo locally:
+1) install requirements
+2) copy `.env.example` to `.env` and add keys if available (optional)
+3) run Streamlit: `python -m streamlit run src/streamlit_app.py`
+
+PDF ingestion demo (0:40-1:20)
+1) In the Streamlit sidebar upload a sample PDF.
+2) Explain chunking: the loader breaks the PDF into overlapping text chunks and the app generates embeddings for each chunk.
+3) The chunks are stored in a vector store — Qdrant if configured, otherwise the app uses a local numpy-based vector store fallback.
+4) Show the ingestion success message and explain how many chunks were created.
+
+RAG query demo (1:20-1:50)
+1) Ask a question about the uploaded PDF in the chat input (e.g., "What does the document say about performance?").
+2) Show how the pipeline chooses the PDF retrieval path, runs a similarity search, and summarizes the top passages with the LLM.
+3) Note that for this demo, if `OPENAI_API_KEY` is not set the code uses safe fallbacks/mock behavior for reproducibility.
+
+Weather demo (1:50-2:10)
+1) Ask a weather question like "What's the weather in London?".
+2) Show the raw API response and the LLM-produced summary.
+3) If `OPENWEATHER_API_KEY` is not set, the request can be mocked for demo purposes.
+
+LangSmith logs & screenshots (2:10-2:40)
+1) Open `artifacts/langsmith_local_logs.jsonl` to show the saved runs.
+2) Open the generated screenshots in `artifacts/screenshots/` as simple visual evidence you can attach to your submission.
+3) Explain: if you set `LANGSMITH_API_KEY`, the same instrumentation will attempt to send traces to LangSmith.
+
+Tests & closing (2:40-3:00)
+1) Mention the project includes unit tests (`pytest -q`) that mock external services so tests are deterministic.
+2) Wrap up: highlight clean code structure, modular nodes, and how this setup can be extended to production by swapping out the local vector store for a hosted Qdrant or cloud vector DB, and by providing real API keys.
+
+Suggested closing line: "That's the demo — thank you. If you'd like, I can walk through any file in more detail or push this repo into a public GitHub for review."
